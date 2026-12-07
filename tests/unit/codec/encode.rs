@@ -2,9 +2,9 @@ use destream::en::IntoStream;
 use futures::{StreamExt, TryStreamExt};
 use get_size::GetSize;
 use pathlink::path_label;
+use tc_value::Value;
 
 use crate::{IdRef, OpDef, OpRef, Scalar, Subject, TCRef};
-use tc_value::Value;
 
 async fn json<'en>(value: impl IntoStream<'en> + 'en) -> Vec<u8> {
     destream_json::encode(value)
@@ -183,6 +183,7 @@ async fn sibling_count_does_not_expand_event_continuations() {
                 .map(|n| (format!("item{n}").parse().unwrap(), Scalar::default()))
                 .collect::<Vec<_>>()
         };
+
         for mut value in [
             Scalar::Tuple(vec![Scalar::default(); count]),
             Scalar::Map(form().into_iter().collect()),
@@ -216,6 +217,7 @@ async fn sibling_count_does_not_expand_event_continuations() {
                             .unwrap(),
                     )
                 };
+
                 assert_eq!(borrowed.concat(), owned.concat());
             }
 
@@ -227,6 +229,7 @@ async fn sibling_count_does_not_expand_event_continuations() {
                 Scalar::Op(OpDef::Post(form)) => &mut form.last_mut().unwrap().1,
                 _ => unreachable!(),
             };
+
             *last = Scalar::Value(Value::Number(f64::NAN.into()));
 
             for owned in [false, true] {
@@ -235,6 +238,7 @@ async fn sibling_count_does_not_expand_event_continuations() {
                 } else {
                     destream_json::encode(&value).unwrap().boxed()
                 };
+
                 let mut prefix = Vec::new();
                 loop {
                     match encoded.try_next().await {
@@ -246,6 +250,7 @@ async fn sibling_count_does_not_expand_event_continuations() {
                         }
                     }
                 }
+
                 assert_eq!(
                     String::from_utf8(prefix).unwrap().matches("null").count(),
                     count - 1

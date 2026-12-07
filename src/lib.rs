@@ -21,7 +21,10 @@ mod map;
 pub use map::Map;
 
 mod codec;
+mod hash;
+
 pub use codec::{decode_scalar, decode_scalar_entry};
+pub use hash::Typed;
 
 /// Maximum decoded structural nesting, shared with enclosing State decoders.
 ///

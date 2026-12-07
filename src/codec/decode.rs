@@ -1,12 +1,12 @@
 use std::collections::btree_map::Entry;
 use std::str::FromStr;
 
-use destream::de::{self, FromStream};
+use destream::de::{FromStream, self};
 use pathlink::PathBuf;
+use tc_value::Value;
 
 use crate::op::OpDefType;
 use crate::{After, Cond, ForEach, Id, Map, OpDef, OpRef, Scalar, Subject, TCRef, While};
-use tc_value::Value;
 
 fn descend<E: de::Error>(remaining: usize, levels: usize) -> Result<usize, E> {
     remaining.checked_sub(levels).ok_or_else(|| {
@@ -70,6 +70,7 @@ async fn first_key<D: de::Decoder>(
     if map.slot() == de::Slot::End {
         return Err(de::Error::custom("expected nonempty IR type map"));
     }
+
     let key = String::from_stream((), decoder).await?;
     decoder.finish_child(map).await?;
     Ok(key)
@@ -142,6 +143,7 @@ async fn args<D: de::Decoder>(decoder: &mut D, remaining: usize) -> Result<Scala
             if sequence.slot() == de::Slot::End {
                 return Ok(Scalar::Tuple(Vec::new()));
             }
+
             let remaining = descend::<D::Error>(remaining, 3)?;
             Ok(Scalar::Tuple(
                 scalar_items(decoder, sequence, remaining).await?,
@@ -213,6 +215,7 @@ pub async fn decode_scalar<D: de::Decoder>(
                 descend::<D::Error>(remaining, 1)?;
                 return Ok(Scalar::Map(Map::new()));
             }
+
             let key = first_key(decoder, &mut map).await?;
             // Ordinary maps have identifier keys; tags and subjects use their
             // own parsers below. Reuse the parsed identifier in the map.
@@ -223,7 +226,8 @@ pub async fn decode_scalar<D: de::Decoder>(
                 ));
             }
 
-            Box::pin(decode_scalar_entry(decoder, map, key, remaining)).await
+            let path = PathBuf::from_str(&key).ok();
+            Box::pin(decode_scalar_entry(decoder, map, key, path, remaining)).await
         }
     }
 }
@@ -235,10 +239,19 @@ pub async fn decode_scalar_entry<D: de::Decoder>(
     decoder: &mut D,
     mut map: de::Container,
     key: String,
+    path: Option<PathBuf>,
     remaining: usize,
 ) -> Result<Scalar, D::Error> {
     let remaining = remaining.min(crate::MAX_SCALAR_DEPTH);
-    let value = Box::pin(entry_value(decoder, &mut map, &key, remaining)).await?;
+    let value = Box::pin(entry_value(
+        decoder,
+        &mut map,
+        &key,
+        path.as_ref(),
+        remaining,
+    ))
+    .await?;
+
     end_map::<D::Error>(&map)?;
     Ok(value)
 }
@@ -247,10 +260,10 @@ async fn entry_value<D: de::Decoder>(
     decoder: &mut D,
     map: &mut de::Container,
     key: &str,
+    path: Option<&PathBuf>,
     remaining: usize,
 ) -> Result<Scalar, D::Error> {
-    let path = PathBuf::from_str(key).ok();
-    let value = match &path {
+    let value = match path {
         Some(path) => Box::pin(tc_value::decode_typed_value(path, decoder, map, remaining)).await?,
         None => None,
     };
@@ -259,10 +272,10 @@ async fn entry_value<D: de::Decoder>(
         return Ok(value.into());
     }
 
-    let value = if let Some(kind) = path.as_ref().and_then(OpDefType::from_path) {
+    let value = if let Some(kind) = path.and_then(OpDefType::from_path) {
         let remaining = descend::<D::Error>(remaining, 2)?;
         Scalar::Op(Box::pin(op_payload(decoder, kind, remaining)).await?)
-    } else if let Some(path) = path.as_deref().filter(|path| reference_path(path)) {
+    } else if let Some(path) = path.filter(|path| reference_path(path)) {
         let remaining = descend::<D::Error>(remaining, 1)?;
         Box::pin(reference_payload(decoder, path, remaining))
             .await?
@@ -290,7 +303,16 @@ async fn reference<D: de::Decoder>(decoder: &mut D, remaining: usize) -> Result<
     let key = first_key(decoder, &mut map).await?;
     // A directly typed reference already owns its outer envelope. Preserve its
     // allowance while sharing Scalar's payload interpretation and precedence.
-    let value = Box::pin(entry_value(decoder, &mut map, &key, remaining + 1)).await?;
+    let path = PathBuf::from_str(&key).ok();
+    let value = Box::pin(entry_value(
+        decoder,
+        &mut map,
+        &key,
+        path.as_ref(),
+        remaining + 1,
+    ))
+    .await?;
+
     end_map::<D::Error>(&map)?;
     match value {
         Scalar::Ref(value) => Ok(*value),
@@ -346,6 +368,7 @@ async fn reference_payload<D: de::Decoder>(
                 ))
             }
         };
+
         TCRef::ForEach(Box::new(ForEach::new(items, op, name)))
     };
 
@@ -398,6 +421,7 @@ async fn form<D: de::Decoder>(
         if binding.slot() != de::Slot::End {
             return Err(de::Error::invalid_length(3, 2));
         }
+
         values.try_reserve(1).map_err(de::Error::custom)?;
         values.push((id, value));
         decoder.finish_child(&mut sequence).await?;
@@ -422,6 +446,7 @@ async fn op_payload<D: de::Decoder>(
         } else {
             None
         };
+
         require_field::<D::Error>(&sequence, count - 1, count)?;
         let form = Box::pin(form(decoder, remaining)).await?;
         decoder.finish_child(&mut sequence).await?;
@@ -461,10 +486,12 @@ impl FromStream for OpRef {
         let mut map = decoder.open_container(de::Kind::Map, None).await?;
         let key = first_key(decoder, &mut map).await?;
         // OpRef owns both the reference and call envelopes.
+        let path = PathBuf::from_str(&key).ok();
         let value = Box::pin(entry_value(
             decoder,
             &mut map,
             &key,
+            path.as_ref(),
             crate::MAX_SCALAR_DEPTH + 2,
         ))
         .await?;
@@ -491,12 +518,14 @@ impl FromStream for OpDef {
             .as_ref()
             .and_then(OpDefType::from_path)
             .ok_or_else(|| de::Error::custom("expected Op definition type"))?;
+
         let value = op_payload(
             decoder,
             kind,
             descend::<D::Error>(crate::MAX_SCALAR_DEPTH, 1)?,
         )
         .await?;
+
         decoder.finish_child(&mut map).await?;
         end_map::<D::Error>(&map)?;
         Ok(value)

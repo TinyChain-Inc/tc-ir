@@ -1,10 +1,9 @@
 use std::collections::BTreeSet;
 
-use async_hash::{Digest, Hash, Output};
-use pathlink::PathBuf;
+use pathlink::{PathBuf, PathLabel};
+use tc_error::{TCError, TCResult};
 
 use crate::{Id, Map, Scalar, Subject};
-use tc_error::{TCError, TCResult};
 
 /// The data defining a reference to a GET op.
 pub type GetRef = (Subject, Scalar);
@@ -70,7 +69,7 @@ impl OpDefType {
         }
     }
 
-    pub(crate) fn path(&self) -> pathlink::PathLabel {
+    pub(crate) fn path(&self) -> PathLabel {
         match self {
             Self::Get => crate::OPDEF_GET,
             Self::Put => crate::OPDEF_PUT,
@@ -135,6 +134,7 @@ impl OpDef {
                 }
             }
         });
+
         self
     }
 
@@ -152,6 +152,7 @@ impl OpDef {
                 }
             }
         });
+
         self
     }
 
@@ -168,6 +169,21 @@ impl OpDef {
         self.form().last().map(|(id, _)| id)
     }
 
+    /// Move the providers out in lexical order.
+    pub fn into_form(self) -> Vec<(Id, Scalar)> {
+        match self {
+            Self::Get((_, form)) | Self::Delete((_, form)) => form,
+            Self::Put((_, _, form)) | Self::Post(form) => form,
+        }
+    }
+
+    /// Check the depth occupied by this operation's tagged representation.
+    pub fn within_depth(&self, remaining: usize) -> bool {
+        remaining
+            .checked_sub(2)
+            .is_some_and(|n| self.form().iter().all(|(_, value)| value.within_depth(n)))
+    }
+
     pub(crate) fn class(&self) -> OpDefType {
         match self {
             Self::Get(_) => OpDefType::Get,
@@ -175,6 +191,36 @@ impl OpDef {
             Self::Post(_) => OpDefType::Post,
             Self::Delete(_) => OpDefType::Delete,
         }
+    }
+
+    /// Bind the supplied lexical captures ahead of the operation's providers.
+    pub fn capture(
+        mut self,
+        mut lookup: impl FnMut(&Id) -> TCResult<Option<Scalar>>,
+    ) -> TCResult<Self> {
+        self.validate()?;
+        let mut required = BTreeSet::new();
+        self.requires(&mut required);
+        let mut captures = Vec::new();
+        for id in required {
+            if let Some(value) = lookup(&id)? {
+                captures.push((id, value));
+            }
+        }
+
+        if !captures.is_empty() {
+            let form = match &mut self {
+                Self::Get((_, form))
+                | Self::Put((_, _, form))
+                | Self::Post(form)
+                | Self::Delete((_, form)) => form,
+            };
+
+            form.splice(..0, captures);
+            self.validate()?;
+        }
+
+        Ok(self)
     }
 
     pub fn requires(&self, required: &mut BTreeSet<Id>) {
@@ -198,6 +244,7 @@ impl OpDef {
             }
             Self::Post(_) => {}
         }
+
         local.extend(self.form().iter().map(|(id, _)| id.clone()));
         for (_, value) in self.form() {
             value.requires_in(&local, required);
@@ -223,12 +270,15 @@ impl OpDef {
             }
             Self::Post(_) => {}
         }
+
         for (id, _) in self.form() {
             bind(&mut scope, &mut local, id, "provider")?;
         }
+
         for (_, value) in self.form() {
             value.validate_in(&scope)?;
         }
+
         Ok(())
     }
 
@@ -237,6 +287,7 @@ impl OpDef {
             Self::Get((_, form)) | Self::Delete((_, form)) => form,
             Self::Put((_, _, form)) | Self::Post(form) => form,
         };
+
         for (_, value) in form.iter_mut().rev() {
             value.map_subjects(visitor);
         }
@@ -281,6 +332,15 @@ pub(crate) fn bind(
 }
 
 impl OpRef {
+    pub(crate) fn class_path(&self) -> PathLabel {
+        match self {
+            Self::Get(_) => crate::OPREF_GET,
+            Self::Put(_) => crate::OPREF_PUT,
+            Self::Post(_) => crate::OPREF_POST,
+            Self::Delete(_) => crate::OPREF_DELETE,
+        }
+    }
+
     pub fn requires(&self, required: &mut BTreeSet<Id>) {
         self.requires_in(&BTreeSet::new(), required)
     }
@@ -300,9 +360,11 @@ impl OpRef {
                 for value in params.values() {
                     value.requires_in(bound, required);
                 }
+
                 subject
             }
         };
+
         if let Subject::Ref(id, _) = subject {
             if id.as_str() != "self" && !bound.contains(id.id()) {
                 required.insert(id.id().clone());
@@ -323,6 +385,7 @@ impl OpRef {
                 }
             }
         }
+
         Ok(())
     }
 
@@ -370,33 +433,13 @@ impl OpRef {
                 for value in params.values() {
                     value.visit_referenced_methods(visitor);
                 }
+
                 (subject, crate::Method::Post)
             }
         };
+
         if let Subject::Link(link) = subject {
             visitor(link, method);
-        }
-    }
-}
-
-impl<D: Digest> Hash<D> for &OpRef {
-    fn hash(self) -> Output<D> {
-        match self {
-            OpRef::Get((subject, key)) | OpRef::Delete((subject, key)) => {
-                Hash::<D>::hash((subject, key))
-            }
-            OpRef::Put((subject, key, value)) => Hash::<D>::hash((subject, key, value)),
-            OpRef::Post((subject, params)) => Hash::<D>::hash((subject, params)),
-        }
-    }
-}
-
-impl<D: Digest> Hash<D> for &OpDef {
-    fn hash(self) -> Output<D> {
-        match self {
-            OpDef::Get((key, form)) | OpDef::Delete((key, form)) => Hash::<D>::hash((key, form)),
-            OpDef::Put((key, value, form)) => Hash::<D>::hash((key, value, form)),
-            OpDef::Post(form) => Hash::<D>::hash(form),
         }
     }
 }

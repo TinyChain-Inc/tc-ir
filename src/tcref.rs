@@ -1,9 +1,8 @@
 use std::collections::BTreeSet;
 
-use async_hash::{Digest, Hash, Output};
+use tc_error::TCResult;
 
 use crate::{Id, IdRef, Scalar, Subject};
-use tc_error::TCResult;
 
 /// A reference to a scalar value, with ordinary recursive ownership.
 #[allow(clippy::large_enum_variant)]
@@ -133,7 +132,55 @@ impl get_size::GetSize for TCRef {
 }
 
 impl TCRef {
-    pub(crate) fn within_depth(&self, remaining: usize) -> bool {
+    pub(crate) fn class_path(&self) -> pathlink::PathLabel {
+        match self {
+            Self::Cond(_) => crate::TCREF_COND,
+            Self::After(_) => crate::TCREF_AFTER,
+            Self::While(_) => crate::TCREF_WHILE,
+            Self::ForEach(_) => crate::TCREF_FOR_EACH,
+            Self::Id(_) => crate::SCALAR_REF_PREFIX,
+            Self::Op(op) => op.class_path(),
+        }
+    }
+
+    pub(crate) fn into_children(self) -> Vec<Scalar> {
+        match self {
+            Self::Id(_) => Vec::new(),
+            Self::Op(op) => match op {
+                crate::OpRef::Get((_, key)) | crate::OpRef::Delete((_, key)) => vec![key],
+                crate::OpRef::Put((_, key, value)) => vec![key, value],
+                crate::OpRef::Post((_, params)) => {
+                    params.into_iter().map(|(_, value)| value).collect()
+                }
+            },
+            Self::Cond(value) => vec![Scalar::from(value.cond), value.then, value.or_else],
+            Self::After(value) => vec![value.when, value.then],
+            Self::While(value) => vec![value.cond, value.closure, value.state],
+            Self::ForEach(value) => vec![value.items, value.op],
+        }
+    }
+
+    /// Move out the operands of a control reference for reflection.
+    pub fn into_control_parts(self) -> Vec<Scalar> {
+        match self {
+            Self::Id(_) | Self::Op(_) => Vec::new(),
+            Self::ForEach(value) => vec![
+                value.items,
+                value.op,
+                Scalar::from(tc_value::Value::String(value.item_name.to_string())),
+            ],
+            _ => self.into_children(),
+        }
+    }
+
+    /// Check the depth occupied by this reference's tagged representation.
+    pub fn within_depth(&self, remaining: usize) -> bool {
+        remaining
+            .checked_sub(1)
+            .is_some_and(|n| self.payload_within_depth(n))
+    }
+
+    fn payload_within_depth(&self, remaining: usize) -> bool {
         match self {
             Self::Id(_) => true,
             Self::Op(op) => remaining.checked_sub(2).is_some_and(|n| match op {
@@ -145,7 +192,7 @@ impl TCRef {
                 .checked_sub(1)
                 .is_some_and(|n| value.when.within_depth(n) && value.then.within_depth(n)),
             Self::Cond(value) => remaining.checked_sub(1).is_some_and(|n| {
-                value.cond.within_depth(n)
+                value.cond.payload_within_depth(n)
                     && value.then.within_depth(n)
                     && value.or_else.within_depth(n)
             }),
@@ -218,6 +265,7 @@ impl TCRef {
                     &"state".parse().expect("reserved callback Id"),
                     "While callback parameter",
                 )?;
+
                 value.cond.validate_in(&callback)?;
                 value.closure.validate_in(&callback)?;
                 value.state.validate_in(visible)?;
@@ -230,10 +278,12 @@ impl TCRef {
                     &value.item_name,
                     "ForEach item",
                 )?;
+
                 value.op.validate_in(&body)?;
                 value.items.validate_in(visible)?;
             }
         }
+
         Ok(())
     }
 
@@ -287,19 +337,6 @@ impl TCRef {
                 value.items.visit_referenced_methods(visitor);
                 value.op.visit_referenced_methods(visitor);
             }
-        }
-    }
-}
-
-impl<D: Digest> Hash<D> for &TCRef {
-    fn hash(self) -> Output<D> {
-        match self {
-            TCRef::Id(value) => Hash::<D>::hash(value),
-            TCRef::Op(value) => Hash::<D>::hash(value),
-            TCRef::Cond(value) => Hash::<D>::hash((&value.cond, &value.then, &value.or_else)),
-            TCRef::After(value) => Hash::<D>::hash((&value.when, &value.then)),
-            TCRef::While(value) => Hash::<D>::hash((&value.cond, &value.closure, &value.state)),
-            TCRef::ForEach(value) => Hash::<D>::hash((&value.items, &value.op, &value.item_name)),
         }
     }
 }

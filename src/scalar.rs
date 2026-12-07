@@ -4,11 +4,11 @@ use std::str::FromStr;
 
 use async_hash::{Digest, Hash, Output};
 use destream::{de, en};
-use pathlink::{path_label, Link, PathBuf, PathLabel};
-
-use crate::{Id, Map};
+use pathlink::{Link, PathBuf, PathLabel, path_label};
 use tc_error::{TCError, TCResult};
 use tc_value::Value;
+
+use crate::{Id, Map};
 
 /// Scalar values exchanged via the TinyChain IR.
 /// Native construction must respect the codec's structural nesting contract.
@@ -46,6 +46,34 @@ impl get_size::GetSize for Scalar {
 }
 
 impl Scalar {
+    /// The canonical native class path for this scalar.
+    pub fn class_path(&self) -> PathBuf {
+        use tc_value::class::NativeClass;
+
+        match self {
+            Self::Value(value) => value.class().path(),
+            Self::Op(op) => op.class().path().into(),
+            Self::Ref(reference) => reference.class_path().into(),
+            Self::Map(_) => SCALAR_MAP.into(),
+            Self::Tuple(_) => SCALAR_TUPLE.into(),
+        }
+    }
+
+    /// Move out the immediate scalar operands in their semantic order.
+    pub fn into_children(self) -> Vec<Scalar> {
+        match self {
+            Scalar::Value(_) => Vec::new(),
+            Scalar::Map(map) => map.into_iter().map(|(_, scalar)| scalar).collect(),
+            Scalar::Tuple(tuple) => tuple,
+            Scalar::Op(op) => op
+                .into_form()
+                .into_iter()
+                .map(|(_, scalar)| scalar)
+                .collect(),
+            Scalar::Ref(reference) => reference.into_children(),
+        }
+    }
+
     /// Check native composition against the codec's shared structural allowance.
     /// This is independent of lexical validation and does not encode the value.
     pub fn within_depth(&self, remaining: usize) -> bool {
@@ -57,12 +85,8 @@ impl Scalar {
             Self::Map(values) => remaining
                 .checked_sub(1)
                 .is_some_and(|n| values.values().all(|v| v.within_depth(n))),
-            Self::Op(op) => remaining
-                .checked_sub(2)
-                .is_some_and(|n| op.form().iter().all(|(_, v)| v.within_depth(n))),
-            Self::Ref(value) => remaining
-                .checked_sub(1)
-                .is_some_and(|n| value.within_depth(n)),
+            Self::Op(op) => op.within_depth(remaining),
+            Self::Ref(value) => value.within_depth(remaining),
         }
     }
 
@@ -175,6 +199,7 @@ impl Scalar {
                 }
             }
         }
+
         Ok(())
     }
 
@@ -193,24 +218,6 @@ impl Scalar {
                     value.map_subjects(visitor);
                 }
             }
-        }
-    }
-}
-
-impl<D: Digest> Hash<D> for Scalar {
-    fn hash(self) -> Output<D> {
-        Hash::<D>::hash(&self)
-    }
-}
-
-impl<D: Digest> Hash<D> for &Scalar {
-    fn hash(self) -> Output<D> {
-        match self {
-            Scalar::Value(value) => Hash::<D>::hash(value),
-            Scalar::Ref(value) => Hash::<D>::hash(value.as_ref()),
-            Scalar::Op(value) => Hash::<D>::hash(value),
-            Scalar::Map(values) => Hash::<D>::hash(values),
-            Scalar::Tuple(values) => Hash::<D>::hash(values),
         }
     }
 }
