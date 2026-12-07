@@ -1,5 +1,6 @@
-use super::*;
 use futures::TryStreamExt;
+
+use super::*;
 
 async fn encoded<'a>(value: impl en::IntoStream<'a> + 'a) -> Vec<u8> {
     destream_json::encode(value)
@@ -18,6 +19,7 @@ async fn txn_id_codecs_preserve_string_representation() {
         TxnId::from_parts(NetworkTime::from_nanos(0), 0),
         TxnId::from_parts(NetworkTime::from_nanos(u64::MAX), u16::MAX).with_trace([0xab; 32]),
     ];
+
     for id in ids {
         let expected = format!("\"{id}\"").into_bytes();
         assert_eq!(encoded(id).await, expected);
@@ -25,6 +27,7 @@ async fn txn_id_codecs_preserve_string_representation() {
         let decoded: TxnId = destream_json::try_decode((), destream_json::encode(id).unwrap())
             .await
             .unwrap();
+
         assert_eq!(decoded, id);
     }
 
@@ -34,6 +37,7 @@ async fn txn_id_codecs_preserve_string_representation() {
         ids.to_vec(),
         std::collections::BTreeMap::from([(ids[1], ids[0])]),
     );
+
     let decoded: (
         Option<TxnId>,
         Option<TxnId>,
@@ -42,12 +46,14 @@ async fn txn_id_codecs_preserve_string_representation() {
     ) = destream_json::try_decode((), destream_json::encode(values.clone()).unwrap())
         .await
         .unwrap();
+
     assert_eq!(decoded, values);
 
     let uppercase = ids[1].to_string().to_uppercase();
     let decoded: TxnId = destream_json::try_decode((), destream_json::encode(uppercase).unwrap())
         .await
         .unwrap();
+
     assert_eq!(decoded, ids[1]);
 }
 
@@ -69,6 +75,7 @@ async fn txn_id_codecs_reject_malformed_input_without_panicking() {
         assert!(text.parse::<TxnId>().is_err(), "{text}");
         let decoded: Result<TxnId, _> =
             destream_json::try_decode((), destream_json::encode(text).unwrap()).await;
+
         assert!(decoded.is_err());
     }
 

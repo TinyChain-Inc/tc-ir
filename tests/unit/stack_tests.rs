@@ -3,16 +3,15 @@ use std::sync::Arc;
 use async_hash::{Hash, Sha256};
 use bytes::Bytes;
 use destream::FromStream;
-use futures::{stream, FutureExt, StreamExt, TryStreamExt};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use get_size::GetSize;
-use pathlink::{label, path_label, PathBuf, PathLabel};
-
-use crate::{Cond, Scalar, TCRef, MAX_SCALAR_DEPTH};
-use tc_value::class::NativeClass;
+use pathlink::{PathBuf, PathLabel, label, path_label};
 use tc_value::ValueType;
+use tc_value::class::NativeClass;
+
+use crate::{Cond, MAX_SCALAR_DEPTH, Scalar, TCRef};
 
 const RESOURCE_PATH: PathLabel = path_label(&["resource"]);
-const SERVICE_PATH: PathLabel = path_label(&["service", "test", "test", "1.0.0"]);
 
 async fn decode(binary: bool, input: Vec<u8>) -> Result<Scalar, String> {
     decode_as(binary, input).await
@@ -50,10 +49,12 @@ async fn encode_boundary(value: &Scalar, binary: bool, owned: bool) -> Vec<u8> {
             .map_err(|error| error.to_string())
             .boxed(),
     };
+
     let mut bytes = Vec::new();
     while let Some(chunk) = encoded.try_next().await.unwrap() {
         bytes.extend_from_slice(&chunk);
     }
+
     drop(encoded);
     bytes
 }
@@ -68,6 +69,7 @@ fn wire(binary: bool, map: bool, depth: usize) -> Vec<u8> {
     } else {
         "["
     };
+
     let suffix = if map { "}" } else { "]" };
     format!(
         "{}{}{}",
@@ -87,6 +89,7 @@ fn assert_depth(value: &Scalar, map: bool, depth: usize) {
             _ => panic!("unexpected scalar shape"),
         };
     }
+
     assert!(matches!(&next,Scalar::Value(value) if matches!(&value,tc_value::Value::None)));
 }
 
@@ -101,6 +104,7 @@ async fn canonical_depth_and_lifecycle_use_the_worker_stack() {
                         assert!(value.is_err());
                         continue;
                     }
+
                     let value = value.unwrap();
                     assert_depth(&value, map, depth);
                     let cloned = value.clone();
@@ -114,6 +118,7 @@ async fn canonical_depth_and_lifecycle_use_the_worker_stack() {
                             assert_eq!(decode(binary, bytes).await.unwrap(), value);
                         }
                     }
+
                     drop(cloned);
                     drop(value);
                 }
@@ -133,11 +138,13 @@ async fn recursive_queries_use_the_worker_stack() {
 
         let resource =
             pathlink::Link::from(pathlink::PathBuf::from(pathlink::path_label(&["test"])));
+
         for form in 0..7 {
             let mut value = Scalar::from(TCRef::Op(OpRef::Get((
                 Subject::Link(resource.clone()),
                 Scalar::from(TCRef::Id(IdRef::new("input".parse().unwrap()))),
             ))));
+
             for level in 0..MAX_SCALAR_DEPTH {
                 let name: Id = format!("level{level}").parse().unwrap();
                 value = match form {
@@ -166,6 +173,7 @@ async fn recursive_queries_use_the_worker_stack() {
                     )))),
                 };
             }
+
             let mut required = BTreeSet::new();
             value.requires(&mut required);
             assert!(required.contains(&"input".parse::<Id>().unwrap()));
@@ -176,6 +184,7 @@ async fn recursive_queries_use_the_worker_stack() {
                 assert_eq!(method, crate::Method::Get);
                 calls += 1;
             });
+
             assert_eq!(calls, 1);
             let op = OpDef::Post(vec![("result".parse().unwrap(), value)]);
             op.validate().unwrap();
@@ -190,6 +199,7 @@ async fn recursive_queries_use_the_worker_stack() {
         let values = (0..4097)
             .map(|_| Scalar::from(TCRef::Id(IdRef::new("input".parse().unwrap()))))
             .collect();
+
         let value = Scalar::Tuple(values);
         let mut required = BTreeSet::new();
         value.requires(&mut required);
@@ -212,6 +222,7 @@ async fn malformed_and_cancelled_deep_inputs_release_owned_state() {
             if !binary {
                 complete.push(b',');
             }
+
             for prefix in [vec![b'['; MAX_SCALAR_DEPTH], complete] {
                 let mut malformed = prefix.clone();
                 malformed.push(b'}');
@@ -220,6 +231,7 @@ async fn malformed_and_cancelled_deep_inputs_release_owned_state() {
                     Ok(Bytes::from(prefix.clone())),
                     Err(std::io::Error::other("injected source failure")),
                 ]);
+
                 let error = if binary {
                     tbon::de::try_decode::<_, _, Scalar>((), source)
                         .await
@@ -233,6 +245,7 @@ async fn malformed_and_cancelled_deep_inputs_release_owned_state() {
                         .unwrap()
                         .to_string()
                 };
+
                 assert!(error.contains("injected source failure"));
                 for poll in [false, true] {
                     let owner = Arc::new(());
@@ -243,6 +256,7 @@ async fn malformed_and_cancelled_deep_inputs_release_owned_state() {
                             .inspect(move |_| {
                                 let _ = &held;
                             });
+
                     let mut future = Box::pin(async move {
                         if binary {
                             tbon::de::try_decode::<_, _, Scalar>((), source)
@@ -254,9 +268,11 @@ async fn malformed_and_cancelled_deep_inputs_release_owned_state() {
                                 .map_err(|e| e.to_string())
                         }
                     });
+
                     if poll {
                         assert!(futures::poll!(&mut future).is_pending());
                     }
+
                     drop(future);
                     assert_eq!(Arc::strong_count(&owner), 1);
                 }
@@ -287,6 +303,7 @@ async fn wide_encoding_and_stream_drop_do_not_build_call_chains() {
                 <tc_value::Value as safecast::TryCastFrom<Scalar>>::can_cast_from(&value),
                 matches!(&value, Scalar::Tuple(_))
             );
+
             let mut stream = destream_json::encode(value.clone()).unwrap();
             assert!(stream.try_next().await.unwrap().is_some());
             drop(stream);
@@ -311,6 +328,7 @@ async fn nested_operation_forms_keep_wire_and_hash_identity() {
                 TCRef::After(Box::new(crate::After::new(Scalar::default(), scalar))).into()
             };
         }
+
         for binary in [false, true] {
             let encoded = if binary {
                 tbon::en::encode(&scalar)
@@ -327,31 +345,14 @@ async fn nested_operation_forms_keep_wire_and_hash_identity() {
                     .await
                     .unwrap()
             };
+
             let decoded = decode(binary, encoded).await.unwrap();
             assert_eq!(scalar, decoded);
             assert_eq!(
-                Hash::<Sha256>::hash(&scalar),
-                Hash::<Sha256>::hash(&decoded)
+                Hash::<Sha256>::hash(crate::Typed(&scalar)),
+                Hash::<Sha256>::hash(crate::Typed(&decoded))
             );
         }
-        let empty = Scalar::Tuple(Vec::new());
-        assert_eq!(
-            Hash::<Sha256>::hash(&empty),
-            async_hash::default_hash::<Sha256>()
-        );
-        let a = Scalar::from(1_u64);
-        let b = Scalar::from(2_u64);
-        let reference = TCRef::After(Box::new(crate::After::new(a.clone(), b.clone())));
-        assert_eq!(
-            Hash::<Sha256>::hash(&reference),
-            Hash::<Sha256>::hash((&a, &b))
-        );
-        let subject = crate::Subject::Link(SERVICE_PATH.into());
-        let call = crate::OpRef::Put((subject.clone(), a.clone(), b.clone()));
-        assert_eq!(
-            Hash::<Sha256>::hash(&call),
-            Hash::<Sha256>::hash((&subject, &a, &b))
-        );
     })
     .await
     .unwrap();
@@ -371,9 +372,11 @@ async fn operation_argument_maps_and_reference_tails_preserve_their_contracts() 
         let Scalar::Ref(reference) = scalar else {
             panic!("call reference for {subject}")
         };
+
         let TCRef::Op(crate::OpRef::Get((crate::Subject::Link(link), _))) = *reference else {
             panic!("GET subject for {subject}")
         };
+
         assert_eq!(link.path(), &subject);
     }
 
@@ -404,6 +407,7 @@ async fn operation_argument_maps_and_reference_tails_preserve_their_contracts() 
             decode(false, wire.as_bytes().to_vec()).await.is_ok(),
             "{payload}"
         );
+
         assert!(
             decode(false, format!("[{wire}]").into_bytes())
                 .await
@@ -587,6 +591,7 @@ async fn mixed_codec_nesting_uses_one_structural_allowance() {
                     ValueType::Tuple.path(),
                     String::from_utf8(wire(false, false, MAX_SCALAR_DEPTH / 2)).unwrap()
                 );
+
                 let json = format!("{}{}{}", "[".repeat(depth), value_wire, "]".repeat(depth));
                 let bytes = if binary {
                     // The TBON type map differs only in its key/value separator here.
@@ -596,11 +601,13 @@ async fn mixed_codec_nesting_uses_one_structural_allowance() {
                 } else {
                     json.into_bytes()
                 };
+
                 assert_eq!(
                     decode(binary, bytes).await.is_ok(),
                     depth == MAX_SCALAR_DEPTH / 2
                 );
             }
+
             for depth in [MAX_SCALAR_DEPTH, MAX_SCALAR_DEPTH + 1] {
                 let mut reference = TCRef::Id("$condition".parse().unwrap());
                 for _ in 0..depth {
@@ -610,6 +617,7 @@ async fn mixed_codec_nesting_uses_one_structural_allowance() {
                         Scalar::default(),
                     )));
                 }
+
                 let bytes = if binary {
                     tbon::en::encode(&reference)
                         .unwrap()
@@ -625,6 +633,7 @@ async fn mixed_codec_nesting_uses_one_structural_allowance() {
                         .await
                         .unwrap()
                 };
+
                 let source = stream::iter([Bytes::from(bytes)]);
                 let result = if binary {
                     tbon::de::decode::<_, TCRef>((), source)
@@ -635,11 +644,13 @@ async fn mixed_codec_nesting_uses_one_structural_allowance() {
                         .await
                         .map_err(|error| error.to_string())
                 };
+
                 assert_eq!(
                     result.is_ok(),
                     depth == MAX_SCALAR_DEPTH,
                     "reference depth {depth}: {result:?}"
                 );
+
                 if depth == MAX_SCALAR_DEPTH {
                     let decoded = result.unwrap();
                     assert_eq!(decoded, reference);
@@ -649,6 +660,7 @@ async fn mixed_codec_nesting_uses_one_structural_allowance() {
                         Hash::<Sha256>::hash(&cloned),
                         Hash::<Sha256>::hash(&decoded)
                     );
+
                     assert!(!format!("{decoded:?}").is_empty());
                     drop(cloned);
                     drop(decoded);
@@ -658,39 +670,6 @@ async fn mixed_codec_nesting_uses_one_structural_allowance() {
     })
     .await
     .unwrap();
-}
-
-#[test]
-fn streamed_container_hashes_preserve_native_boundaries() {
-    use crate::{Id, Map, OpDef};
-    use tc_value::Value;
-
-    for width in [0, 1, 4097] {
-        let items: Vec<Scalar> = (0..width)
-            .map(|i| Scalar::from(Value::from(i as u64)))
-            .collect();
-        let expected = Hash::<Sha256>::hash(&items);
-        let tuple = Scalar::Tuple(items);
-        assert_eq!(Hash::<Sha256>::hash(&tuple), expected);
-        assert_eq!(tuple.clone(), tuple);
-        let form: Vec<(Id, Scalar)> = (0..width)
-            .map(|i| {
-                (
-                    format!("k{i}").parse().unwrap(),
-                    Scalar::from(Value::from(i as u64)),
-                )
-            })
-            .collect();
-        let expected = Hash::<Sha256>::hash(&form);
-        let op = Scalar::Op(OpDef::Post(form.clone()));
-        assert_eq!(Hash::<Sha256>::hash(&op), expected);
-        assert_eq!(op.clone(), op);
-        let map: Map<Scalar> = form.into_iter().collect();
-        let expected = Hash::<Sha256>::hash(&map);
-        let scalar = Scalar::Map(map);
-        assert_eq!(Hash::<Sha256>::hash(&scalar), expected);
-        assert_eq!(scalar.clone(), scalar);
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -749,9 +728,11 @@ async fn recursive_forms_enforce_depth_before_descending() {
                     _ => unreachable!(),
                 };
             }
+
             for _ in 0..MAX_SCALAR_DEPTH % levels {
                 json = format!("[{json}]");
             }
+
             for binary in [false, true] {
                 let bytes = if binary {
                     json.replace("\":", "\"")
@@ -761,6 +742,7 @@ async fn recursive_forms_enforce_depth_before_descending() {
                 } else {
                     json.as_bytes().to_vec()
                 };
+
                 let result = decode(binary, bytes.clone()).await;
                 assert!(result.is_ok(), "{name}, binary={binary}: {result:?}");
                 let value = result.unwrap();
@@ -785,6 +767,7 @@ async fn recursive_forms_enforce_depth_before_descending() {
                         .rposition(|chunk| chunk == b"null")
                         .unwrap()
                 };
+
                 let owner = Arc::new(());
                 let observer = Arc::downgrade(&owner);
                 let source = stream::iter([Bytes::copy_from_slice(&bytes[..leaf])])
@@ -792,6 +775,7 @@ async fn recursive_forms_enforce_depth_before_descending() {
                     .inspect(move |_| {
                         let _ = &owner;
                     });
+
                 let pending = async move {
                     if binary {
                         tbon::de::decode::<_, Scalar>((), source)
@@ -803,6 +787,7 @@ async fn recursive_forms_enforce_depth_before_descending() {
                             .map_err(|error| error.to_string())
                     }
                 };
+
                 {
                     let mut pending = std::pin::pin!(pending);
                     assert!(
@@ -810,6 +795,7 @@ async fn recursive_forms_enforce_depth_before_descending() {
                         "{name}, binary={binary}"
                     );
                 }
+
                 assert!(observer.upgrade().is_none(), "{name}, binary={binary}");
             }
         }

@@ -3,9 +3,9 @@ use std::str::FromStr;
 
 use number_general::Number;
 use pathlink::{Link, PathBuf};
+use tc_value::Value;
 
 use super::*;
-use tc_value::Value;
 
 #[derive(Clone)]
 struct FakeTxn;
@@ -30,11 +30,13 @@ fn self_binding_recurses_through_operation_arguments() {
             )))),
         )],
     ));
+
     let bound = op.clone().reference_self(&resource);
     let mut targets = Vec::new();
     bound.form()[0]
         .1
         .visit_referenced_methods(&mut |link, _| targets.push(link.clone()));
+
     assert_eq!(targets, vec![external]);
     assert_eq!(bound.dereference_self(&resource), op);
 }
@@ -73,9 +75,11 @@ impl<'a> Handler<'a, FakeState> for HelloHandler {
                 let Scalar::Value(request) = request else {
                     return Err(tc_error::TCError::bad_request("expected a string"));
                 };
+
                 let Value::String(request) = request else {
                     return Err(tc_error::TCError::bad_request("expected a string"));
                 };
+
                 Ok(FakeState(format!("hello {request}")))
             })
         }))
@@ -105,6 +109,7 @@ async fn native_route_invokes_its_concrete_handler() {
     )
     .await
     .unwrap();
+
     assert_eq!(out.0, "hello world");
 }
 
@@ -116,6 +121,7 @@ async fn native_route_rejects_an_unadvertised_verb() {
     let err = Public::post(&route, &txn, &[], Map::new())
         .await
         .expect_err("POST is not advertised");
+
     assert_eq!(err.code(), tc_error::ErrorKind::MethodNotAllowed);
 }
 
@@ -134,19 +140,90 @@ fn txn_id_rejects_partial_wire_id_without_trace() {
 
 #[test]
 fn scalar_async_hash_is_deterministic() {
+    use async_hash::{Hash, Sha256};
+
     let scalar = Scalar::Map(Map::from_iter([
         ("a".parse().unwrap(), Scalar::from(7_u64)),
         ("b".parse().unwrap(), Scalar::from(Value::from("tinychain"))),
     ]));
-    let digest = async_hash::Hash::<async_hash::Sha256>::hash(&scalar);
+
+    let digest = Hash::<Sha256>::hash(Typed(&scalar));
     let digest = digest
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
+
     assert_eq!(
         digest,
-        "d0399510942f294e3d0df854af9cd024758ef600f0fb5b84ce63b6367866b918"
+        "7efb29d999d52dbb87ad1a5df02de5c2ea36192b8b35cee2ac087bd0eb9029fb"
     );
+}
+
+#[test]
+fn typed_hashes_distinguish_nested_values_and_verbs() {
+    use async_hash::{Hash, Sha256};
+
+    let bytes = Value::Tuple(vec![Value::from(b"text".to_vec())]);
+    let text = Value::Tuple(vec![Value::from("text")]);
+    assert_eq!(Hash::<Sha256>::hash(&bytes), Hash::<Sha256>::hash(&text));
+    assert_ne!(
+        Hash::<Sha256>::hash(Typed(&bytes)),
+        Hash::<Sha256>::hash(Typed(&text))
+    );
+
+    let empty_map = Scalar::Map(Map::new());
+    let empty_tuple = Scalar::Tuple(Vec::new());
+    assert_eq!(
+        Hash::<Sha256>::hash(&empty_map),
+        Hash::<Sha256>::hash(&empty_tuple)
+    );
+
+    assert_ne!(
+        Hash::<Sha256>::hash(Typed(&empty_map)),
+        Hash::<Sha256>::hash(Typed(&empty_tuple)),
+    );
+
+    let key: Id = "key".parse().unwrap();
+    let form = vec![("result".parse().unwrap(), empty_map)];
+    let get = OpDef::Get((key.clone(), form.clone()));
+    let delete = OpDef::Delete((key, form));
+    assert_eq!(Hash::<Sha256>::hash(&get), Hash::<Sha256>::hash(&delete));
+    assert_ne!(
+        Hash::<Sha256>::hash(Typed(&Scalar::from(get))),
+        Hash::<Sha256>::hash(Typed(&Scalar::from(delete))),
+    );
+
+    const LIBRARY: pathlink::PathLabel =
+        pathlink::path_label(&["lib", "example-devco", "example", "1.0.0"]);
+
+    let subject = Subject::Link(LIBRARY.into());
+    let args = (subject, empty_tuple);
+    let get = Scalar::from(TCRef::Op(OpRef::Get(args.clone())));
+    let delete = Scalar::from(TCRef::Op(OpRef::Delete(args)));
+    assert_eq!(Hash::<Sha256>::hash(&get), Hash::<Sha256>::hash(&delete));
+    assert_ne!(
+        Hash::<Sha256>::hash(Typed(&get)),
+        Hash::<Sha256>::hash(Typed(&delete)),
+    );
+
+    let id: IdRef = "$input".parse().unwrap();
+    let input = Scalar::from(TCRef::Id(id.clone()));
+    let cond = TCRef::Cond(Box::new(Cond::new(
+        TCRef::Id(id),
+        input.clone(),
+        input.clone(),
+    )));
+
+    let repeat = TCRef::While(Box::new(While::new(input.clone(), input.clone(), input)));
+    assert_ne!(
+        Hash::<Sha256>::hash(Typed(&Scalar::from(cond))),
+        Hash::<Sha256>::hash(Typed(&Scalar::from(repeat))),
+    );
+
+    let path: PathBuf = "/member".parse().unwrap();
+    let link = Subject::Link(Link::from(path.clone()));
+    let local = Subject::Ref("$self".parse().unwrap(), path);
+    assert_ne!(Hash::<Sha256>::hash(&link), Hash::<Sha256>::hash(&local));
 }
 
 async fn assert_borrowed<T>(value: &T)
@@ -181,6 +258,7 @@ async fn borrowed_operation_variants_match_owned_encoding() {
         assert_borrowed(&TCRef::Op(op.clone())).await;
         assert_borrowed(&Scalar::from(TCRef::Op(op))).await;
     }
+
     for op in [
         OpDef::Get(("key".parse().unwrap(), vec![])),
         OpDef::Put(("key".parse().unwrap(), "value".parse().unwrap(), vec![])),
@@ -199,6 +277,7 @@ async fn scalar_map_roundtrip() {
         "signed".parse().expect("Id"),
         Scalar::from(Value::Number(Number::Bool(true.into()))),
     );
+
     inner.insert("bits".parse().expect("Id"), Scalar::from(16_u64));
 
     let mut outer = Map::new();
@@ -206,6 +285,7 @@ async fn scalar_map_roundtrip() {
         "dtype".parse().expect("Id"),
         Scalar::from(Value::from("f32")),
     );
+
     outer.insert("encoding".parse().expect("Id"), Scalar::Map(inner));
 
     let scalar = Scalar::Map(outer);
@@ -275,6 +355,7 @@ async fn scalar_opref_decodes_as_ref() {
             )),
             OpRef::Delete((subject, Scalar::default())),
         ];
+
         let values = std::iter::once(Scalar::from(Value::from(link)))
             .chain(calls.into_iter().map(TCRef::Op).map(Scalar::from));
 
@@ -284,12 +365,14 @@ async fn scalar_opref_decodes_as_ref() {
             let decoded: Scalar = destream_json::try_decode((), encoded)
                 .await
                 .expect("decode scalar subject");
+
             assert_eq!(decoded, scalar);
 
             let encoded = tbon::en::encode(&scalar).expect("encode borrowed scalar subject");
             let decoded: Scalar = tbon::de::try_decode((), encoded)
                 .await
                 .expect("decode borrowed scalar subject");
+
             assert_eq!(decoded, scalar);
         }
     }
@@ -319,6 +402,7 @@ async fn opdef_roundtrip() {
         ("x".parse().expect("Id"), Scalar::from(7_u64)),
         ("y".parse().expect("Id"), Scalar::from(Value::from("z"))),
     ];
+
     let op = OpDef::Post(form);
 
     assert_borrowed(&op).await;
@@ -338,6 +422,7 @@ async fn tcref_id_roundtrip() {
     let decoded: TCRef = destream_json::try_decode((), encoded)
         .await
         .expect("decode tcref id");
+
     assert_eq!(decoded, tcref);
 }
 
@@ -352,6 +437,7 @@ async fn tcref_while_roundtrip() {
     let decoded: TCRef = destream_json::try_decode((), encoded)
         .await
         .expect("decode tcref while");
+
     assert_eq!(decoded, tcref);
 }
 
@@ -362,10 +448,12 @@ async fn tcref_cond_roundtrip() {
         "result".parse().expect("Id"),
         Scalar::from(1_u64),
     )]));
+
     let or_else = Scalar::Op(OpDef::Post(vec![(
         "result".parse().expect("Id"),
         Scalar::from(0_u64),
     )]));
+
     let tcref = TCRef::Cond(Box::new(Cond::new(cond, then, or_else)));
 
     assert_borrowed(&tcref).await;
@@ -399,6 +487,7 @@ async fn tcref_for_each_roundtrip() {
         "result".parse().expect("Id"),
         Scalar::from(TCRef::Id("$item".parse().expect("IdRef"))),
     )]));
+
     let item_name = "item".parse().expect("Id");
     let tcref = TCRef::ForEach(Box::new(ForEach::new(items, op, item_name)));
 
@@ -430,6 +519,7 @@ fn symbolic_subject_suffixes_are_not_uri_escapes() {
             "$receiver".parse().unwrap(),
             pathlink::PathBuf::from(name.parse::<crate::Id>().unwrap()),
         );
+
         let encoded = subject.to_string();
         let decoded = encoded.parse::<crate::Subject>().unwrap();
         assert_eq!(decoded, subject);

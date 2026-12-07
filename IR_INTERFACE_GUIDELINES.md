@@ -109,6 +109,10 @@ ready set observes an immutable snapshot of prior results.
 
 ## Native routing
 
+An operation definition stored in an ordinary State map is data. Native methods
+and explicit callback sites invoke definitions with the active transaction's
+execution scope and bounds.
+
 GET is read-only. POST may compose effects, but every write must be an ordinary
 PUT or DELETE invocation through the owning resource. Native POST implementations
 must not mutate collection storage directly or bypass the owning Chain's write
@@ -189,10 +193,11 @@ Entry decoding parses a type path once within IR and passes the borrowed path to
 its owning payload codec. Structural depth allowances remain shared through that
 delegation; a typed entrypoint does not reset a nested payload's allowance.
 
-The algebra implements `async_hash::Hash` directly. Maps use deterministic key
-order and sequences preserve their semantic order. These are structural hashes
-of decoded forms, not application digest policy. Hashing must not depend on JSON
-whitespace or transport encoding.
+The algebra implements `async_hash::Hash` for content. Maps use deterministic
+key order and sequences preserve their semantic order. Callers that need to
+distinguish types or operation verbs wrap the input in `tc_ir::Typed` to compose
+content hashes with canonical class paths at each polymorphic value. Both forms
+hash native data independently of transport encoding.
 
 IR decoding delegates to concrete typed functions over shallow containers. A
 remaining-depth allowance bounds recursive polling before entering each native

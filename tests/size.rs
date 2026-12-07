@@ -1,7 +1,6 @@
 use std::mem::size_of;
 
 use get_size::GetSize;
-
 use tc_ir::{After, Id, OpDef, Scalar, TCRef};
 use tc_value::Value;
 
@@ -28,6 +27,7 @@ fn retained_size_counts_spare_capacity_and_boxed_syntax() {
         Scalar::Value(Value::None),
         op,
     )))));
+
     assert_eq!(
         wrapped.get_size(),
         size_of::<Scalar>() + size_of::<TCRef>() + size_of::<After>() + expected
@@ -41,6 +41,7 @@ fn retained_size_at_supported_nesting() {
     for _ in 0..depth {
         value = Scalar::Tuple(vec![value]);
     }
+
     let actual = value.get_size();
     drop(value);
     assert_eq!(actual, (depth + 1) * size_of::<Scalar>());

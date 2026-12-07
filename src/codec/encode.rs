@@ -1,9 +1,9 @@
-use destream::en::{self, EncodeMap, IntoStream, MapStream, SeqStream, ToStream};
+use destream::en::{EncodeMap, IntoStream, MapStream, SeqStream, ToStream, self};
 use futures::stream;
-
-use crate::{OpDef, OpRef, Scalar, TCRef};
 use tc_value::class::NativeClass;
 use tc_value::{Value, ValueType};
+
+use crate::{OpDef, OpRef, Scalar, TCRef};
 
 fn tagged<'en, E: en::Encoder<'en>, T: IntoStream<'en> + 'en>(
     encoder: E,
@@ -43,6 +43,7 @@ impl<'en> ToStream<'en> for Scalar {
 
 impl<'en> IntoStream<'en> for TCRef {
     fn into_stream<E: en::Encoder<'en>>(self, encoder: E) -> Result<E::Ok, E::Error> {
+        let class_path = self.class_path();
         match self {
             Self::Op(value) => value.into_stream(encoder),
             Self::Id(value) => tagged(encoder, value, SeqStream::from(stream::empty::<Scalar>())),
@@ -52,11 +53,12 @@ impl<'en> IntoStream<'en> for TCRef {
                     then,
                     or_else,
                 } = *value;
-                tagged(encoder, crate::TCREF_COND, (cond, then, or_else))
+
+                tagged(encoder, class_path, (cond, then, or_else))
             }
             Self::After(value) => {
                 let crate::After { when, then } = *value;
-                tagged(encoder, crate::TCREF_AFTER, (when, then))
+                tagged(encoder, class_path, (when, then))
             }
             Self::While(value) => {
                 let crate::While {
@@ -64,7 +66,8 @@ impl<'en> IntoStream<'en> for TCRef {
                     closure,
                     state,
                 } = *value;
-                tagged(encoder, crate::TCREF_WHILE, (cond, closure, state))
+
+                tagged(encoder, class_path, (cond, closure, state))
             }
             Self::ForEach(value) => {
                 let crate::ForEach {
@@ -72,7 +75,8 @@ impl<'en> IntoStream<'en> for TCRef {
                     op,
                     item_name,
                 } = *value;
-                tagged(encoder, crate::TCREF_FOR_EACH, (items, op, item_name))
+
+                tagged(encoder, class_path, (items, op, item_name))
             }
         }
     }
@@ -80,23 +84,24 @@ impl<'en> IntoStream<'en> for TCRef {
 
 impl<'en> ToStream<'en> for TCRef {
     fn to_stream<E: en::Encoder<'en>>(&'en self, encoder: E) -> Result<E::Ok, E::Error> {
+        let class_path = self.class_path();
         match self {
             Self::Op(value) => value.to_stream(encoder),
             Self::Id(value) => tagged(encoder, value, SeqStream::from(stream::empty::<Scalar>())),
             Self::Cond(value) => tagged(
                 encoder,
-                crate::TCREF_COND,
+                class_path,
                 (&value.cond, &value.then, &value.or_else),
             ),
-            Self::After(value) => tagged(encoder, crate::TCREF_AFTER, (&value.when, &value.then)),
+            Self::After(value) => tagged(encoder, class_path, (&value.when, &value.then)),
             Self::While(value) => tagged(
                 encoder,
-                crate::TCREF_WHILE,
+                class_path,
                 (&value.cond, &value.closure, &value.state),
             ),
             Self::ForEach(value) => tagged(
                 encoder,
-                crate::TCREF_FOR_EACH,
+                class_path,
                 (&value.items, &value.op, &value.item_name),
             ),
         }
@@ -106,26 +111,27 @@ impl<'en> ToStream<'en> for TCRef {
 // Native type paths overlap constructor tags. Their calls use the existing
 // explicit OpRef representation; other subjects retain the concise form.
 macro_rules! encode_call {
-    ($value:expr, $encoder:expr) => {
+    ($value:expr, $encoder:expr) => {{
+        let class_path = $value.class_path();
         match $value {
             Self::Get((subject, key)) => {
                 if matches!(&subject, crate::Subject::Link(link) if link.host().is_none() && link.path().first().is_some_and(|id| id.as_str() == "state")) {
-                    tagged($encoder, crate::OPREF_GET, (subject, key))
+                    tagged($encoder, class_path, (subject, key))
                 } else { tagged($encoder, subject, (key,)) }
             }
             Self::Put((subject, key, value)) => {
                 if matches!(&subject, crate::Subject::Link(link) if link.host().is_none() && link.path().first().is_some_and(|id| id.as_str() == "state")) {
-                    tagged($encoder, crate::OPREF_PUT, (subject, key, value))
+                    tagged($encoder, class_path, (subject, key, value))
                 } else { tagged($encoder, subject, (key, value)) }
             }
             Self::Post((subject, params)) => {
                 if matches!(&subject, crate::Subject::Link(link) if link.host().is_none() && link.path().first().is_some_and(|id| id.as_str() == "state")) {
-                    tagged($encoder, crate::OPREF_POST, (subject, MapStream::from(stream::iter(params))))
+                    tagged($encoder, class_path, (subject, MapStream::from(stream::iter(params))))
                 } else { tagged($encoder, subject, MapStream::from(stream::iter(params))) }
             }
-            Self::Delete((subject, key)) => tagged($encoder, crate::OPREF_DELETE, (subject, key)),
+            Self::Delete((subject, key)) => tagged($encoder, class_path, (subject, key)),
         }
-    };
+    }};
 }
 
 impl<'en> IntoStream<'en> for OpRef {
