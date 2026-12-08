@@ -1,4 +1,4 @@
-use destream::en::{EncodeMap, IntoStream, MapStream, SeqStream, ToStream, self};
+use destream::en::{self, EncodeMap, IntoStream, MapStream, SeqStream, ToStream};
 use futures::stream;
 use tc_value::class::NativeClass;
 use tc_value::{Value, ValueType};
@@ -41,70 +41,41 @@ impl<'en> ToStream<'en> for Scalar {
     }
 }
 
+macro_rules! encode_reference {
+    ($reference:expr, $encoder:expr, $access:ident) => {{
+        let reference = $reference;
+        let class_path = reference.class_path();
+        match reference {
+            Self::Op(value) => IntoStream::into_stream(value, $encoder),
+            Self::Id(value) => tagged($encoder, value, SeqStream::from(stream::empty::<Scalar>())),
+            Self::Cond(value) => encode_reference!(@control $access value, $encoder, class_path,
+                Cond { cond, then, or_else }),
+            Self::After(value) => encode_reference!(@control $access value, $encoder, class_path,
+                After { when, then }),
+            Self::While(value) => encode_reference!(@control $access value, $encoder, class_path,
+                While { cond, closure, state }),
+            Self::ForEach(value) => encode_reference!(@control $access value, $encoder, class_path,
+                ForEach { items, op, item_name }),
+        }
+    }};
+    (@control $access:ident $value:ident, $encoder:expr, $path:expr,
+        $variant:ident { $($field:ident),+ }) => {{
+        let crate::$variant { $($field),+ } = encode_reference!(@access $access $value);
+        tagged($encoder, $path, ($($field),+))
+    }};
+    (@access owned $value:ident) => { *$value };
+    (@access borrowed $value:ident) => { $value.as_ref() };
+}
+
 impl<'en> IntoStream<'en> for TCRef {
     fn into_stream<E: en::Encoder<'en>>(self, encoder: E) -> Result<E::Ok, E::Error> {
-        let class_path = self.class_path();
-        match self {
-            Self::Op(value) => value.into_stream(encoder),
-            Self::Id(value) => tagged(encoder, value, SeqStream::from(stream::empty::<Scalar>())),
-            Self::Cond(value) => {
-                let crate::Cond {
-                    cond,
-                    then,
-                    or_else,
-                } = *value;
-
-                tagged(encoder, class_path, (cond, then, or_else))
-            }
-            Self::After(value) => {
-                let crate::After { when, then } = *value;
-                tagged(encoder, class_path, (when, then))
-            }
-            Self::While(value) => {
-                let crate::While {
-                    cond,
-                    closure,
-                    state,
-                } = *value;
-
-                tagged(encoder, class_path, (cond, closure, state))
-            }
-            Self::ForEach(value) => {
-                let crate::ForEach {
-                    items,
-                    op,
-                    item_name,
-                } = *value;
-
-                tagged(encoder, class_path, (items, op, item_name))
-            }
-        }
+        encode_reference!(self, encoder, owned)
     }
 }
 
 impl<'en> ToStream<'en> for TCRef {
     fn to_stream<E: en::Encoder<'en>>(&'en self, encoder: E) -> Result<E::Ok, E::Error> {
-        let class_path = self.class_path();
-        match self {
-            Self::Op(value) => value.to_stream(encoder),
-            Self::Id(value) => tagged(encoder, value, SeqStream::from(stream::empty::<Scalar>())),
-            Self::Cond(value) => tagged(
-                encoder,
-                class_path,
-                (&value.cond, &value.then, &value.or_else),
-            ),
-            Self::After(value) => tagged(encoder, class_path, (&value.when, &value.then)),
-            Self::While(value) => tagged(
-                encoder,
-                class_path,
-                (&value.cond, &value.closure, &value.state),
-            ),
-            Self::ForEach(value) => tagged(
-                encoder,
-                class_path,
-                (&value.items, &value.op, &value.item_name),
-            ),
-        }
+        encode_reference!(self, encoder, borrowed)
     }
 }
 
