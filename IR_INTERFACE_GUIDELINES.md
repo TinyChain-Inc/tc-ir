@@ -109,6 +109,11 @@ ready set observes an immutable snapshot of prior results.
 
 ## Native routing
 
+`ScalarRoutes` selects transaction-independent built-in numeric and reflection
+handlers. Native `Value` equality and numeric routes use the same handler
+contract and borrow literal operands. State supplies native conversions and owns
+routes that need execution, transaction-scoped limits, or universal traversal.
+
 An operation definition stored in an ordinary State map is data. Native methods
 and explicit callback sites invoke definitions with the active transaction's
 execution scope and bounds.
