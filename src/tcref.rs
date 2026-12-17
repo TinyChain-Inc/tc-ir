@@ -260,8 +260,8 @@ impl TCRef {
             Self::While(value) => {
                 let mut callback = visible.clone();
                 crate::op::bind(
+                    visible,
                     &mut callback,
-                    &mut BTreeSet::new(),
                     &"state".parse().expect("reserved callback Id"),
                     "While callback parameter",
                 )?;
@@ -272,12 +272,7 @@ impl TCRef {
             }
             Self::ForEach(value) => {
                 let mut body = visible.clone();
-                crate::op::bind(
-                    &mut body,
-                    &mut BTreeSet::new(),
-                    &value.item_name,
-                    "ForEach item",
-                )?;
+                crate::op::bind(visible, &mut body, &value.item_name, "ForEach item")?;
 
                 value.op.validate_in(&body)?;
                 value.items.validate_in(visible)?;

@@ -1,7 +1,7 @@
 use std::collections::btree_map::Entry;
 use std::str::FromStr;
 
-use destream::de::{FromStream, self};
+use destream::de::{self, FromStream};
 use pathlink::PathBuf;
 use tc_value::Value;
 

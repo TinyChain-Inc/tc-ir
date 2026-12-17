@@ -3,13 +3,13 @@ use std::sync::Arc;
 use async_hash::{Hash, Sha256};
 use bytes::Bytes;
 use destream::FromStream;
-use futures::{FutureExt, StreamExt, TryStreamExt, stream};
+use futures::{stream, FutureExt, StreamExt, TryStreamExt};
 use get_size::GetSize;
-use pathlink::{PathBuf, PathLabel, label, path_label};
-use tc_value::ValueType;
+use pathlink::{label, path_label, PathBuf, PathLabel};
 use tc_value::class::NativeClass;
+use tc_value::ValueType;
 
-use crate::{Cond, MAX_SCALAR_DEPTH, Scalar, TCRef};
+use crate::{Cond, Scalar, TCRef, MAX_SCALAR_DEPTH};
 
 const RESOURCE_PATH: PathLabel = path_label(&["resource"]);
 
@@ -141,7 +141,7 @@ async fn recursive_queries_use_the_worker_stack() {
 
         for form in 0..7 {
             let mut value = Scalar::from(TCRef::Op(OpRef::Get((
-                Subject::Link(resource.clone()),
+                Subject::Ref("$self".parse().unwrap(), pathlink::PathBuf::default()),
                 Scalar::from(TCRef::Id(IdRef::new("input".parse().unwrap()))),
             ))));
 
@@ -178,22 +178,19 @@ async fn recursive_queries_use_the_worker_stack() {
             value.requires(&mut required);
             assert!(required.contains(&"input".parse::<Id>().unwrap()));
             assert_eq!(value.is_ref(), form != 2);
-            let mut calls = 0;
-            value.visit_referenced_methods(&mut |link, method| {
-                assert_eq!(link, &resource);
-                assert_eq!(method, crate::Method::Get);
-                calls += 1;
-            });
-
-            assert_eq!(calls, 1);
             let op = OpDef::Post(vec![("result".parse().unwrap(), value)]);
             op.validate().unwrap();
-            assert_eq!(
-                op.clone()
-                    .reference_self(&resource)
-                    .dereference_self(&resource),
-                op
-            );
+            let op = op.dereference_self(&resource);
+            let mut calls = 0;
+            op.form()[0]
+                .1
+                .visit_referenced_methods(&mut |link, method| {
+                    assert_eq!(link, &resource);
+                    assert_eq!(method, crate::Method::Get);
+                    calls += 1;
+                });
+
+            assert_eq!(calls, 1);
         }
 
         let values = (0..4097)
