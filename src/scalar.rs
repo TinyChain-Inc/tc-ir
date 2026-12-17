@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use async_hash::{Digest, Hash, Output};
 use destream::{de, en};
-use pathlink::{Link, PathBuf, PathLabel, path_label};
+use pathlink::{path_label, Link, PathBuf, PathLabel};
 use tc_error::{TCError, TCResult};
 use tc_value::Value;
 
@@ -187,7 +187,7 @@ impl Scalar {
         match self {
             Self::Value(_) => {}
             Self::Ref(value) => value.validate_in(visible)?,
-            Self::Op(value) => value.validate_in(visible)?,
+            Self::Op(value) => value.validate_in(visible, [])?,
             Self::Map(values) => {
                 for value in values.values() {
                     value.validate_in(visible)?;

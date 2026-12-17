@@ -46,10 +46,8 @@ are not application dependencies or authorization grants. Scheduling,
 missing-provider and cycle errors, bounded concurrency, deadlines, and `OpDef`
 execution belong to the runtime which consumes them.
 
-`OpDef::reference_self` binds same-resource Link subjects to `$self`;
-`dereference_self` binds `$self` subjects to an application Link. They recursively
-transform operation arguments in the IR owner without execution or serialization.
-The application owner chooses the binding appropriate to replication or composition.
+`OpDef::dereference_self` recursively binds `$self` subjects to the owning
+application Link, including in operation arguments. Other subjects are unchanged.
 `Scalar::is_ref` distinguishes expressions from literal scalars and operation
 definitions, including expressions nested inside maps and tuples.
 
@@ -89,7 +87,8 @@ provider, and control-binder names must be unique across every visible enclosing
 scope: rebinding and shadowing are invalid. Sibling scopes do not see one
 another's private bindings. Client compilers may generate deterministic unique
 temporary names, but only before emitting IR; generated names obey the same IR
-rules afterward.
+rules afterward. Validate the full set of POST parameter names at invocation,
+including unused inputs, before scheduling any provider.
 
 Nested operations may capture visible enclosing bindings. Standalone operations
 may retain unresolved captures for a later invocation context. `requires(&mut
@@ -109,14 +108,26 @@ ready set observes an immutable snapshot of prior results.
 
 ## Native routing
 
-`ScalarRoutes` selects transaction-independent built-in numeric and reflection
-handlers. Native `Value` equality and numeric routes use the same handler
-contract and borrow literal operands. State supplies native conversions and owns
-routes that need execution, transaction-scoped limits, or universal traversal.
+`ScalarRoutes` selects transaction-independent scalar handlers. GET on the
+Tuple value class accepts only a tuple of values, so a symbolic argument can
+require a tuple before an operation interprets its shape. Native `Value` equality
+and numeric routes use the same handler contract and borrow literal operands.
+State supplies native conversions and owns routes that need execution,
+transaction-scoped limits, or universal traversal.
 
 An operation definition stored in an ordinary State map is data. Native methods
 and explicit callback sites invoke definitions with the active transaction's
 execution scope and bounds.
+
+Use the verb and its arguments to express the operation on the addressed
+resource. A keyed read is GET on the resource itself. Add a path segment when
+it identifies a member or a distinct operation, such as an aggregate.
+
+Equality and inequality compare resolved literal contents in either operand
+order. The State owner compares maps and tuples recursively, including tuples
+embedded in Values, and delegates leaf equality to Value. String ordering is
+lexical and requires two strings. Collection operations such as elementwise
+Tensor comparison belong to the collection.
 
 GET is read-only. POST may compose effects, but every write must be an ordinary
 PUT or DELETE invocation through the owning resource. Native POST implementations

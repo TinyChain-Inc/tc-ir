@@ -21,7 +21,10 @@ fn self_binding_recurses_through_operation_arguments() {
         vec![(
             "result".parse().unwrap(),
             Scalar::from(TCRef::Op(OpRef::Put((
-                Subject::Link(local.clone()),
+                Subject::Ref(
+                    "$self".parse().unwrap(),
+                    pathlink::path_label(&["data"]).into(),
+                ),
                 Scalar::default(),
                 Scalar::from(TCRef::Op(OpRef::Get((
                     Subject::Link(external.clone()),
@@ -31,14 +34,13 @@ fn self_binding_recurses_through_operation_arguments() {
         )],
     ));
 
-    let bound = op.clone().reference_self(&resource);
+    let bound = op.dereference_self(&resource);
     let mut targets = Vec::new();
     bound.form()[0]
         .1
         .visit_referenced_methods(&mut |link, _| targets.push(link.clone()));
 
-    assert_eq!(targets, vec![external]);
-    assert_eq!(bound.dereference_self(&resource), op);
+    assert_eq!(targets, vec![external, local]);
 }
 
 impl FakeTxn {

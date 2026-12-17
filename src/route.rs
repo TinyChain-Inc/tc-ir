@@ -34,6 +34,9 @@ where
         }
 
         let handler: Box<dyn Handler<'a, S> + 'a> = match suffix {
+            [value, dtype] if value.as_str() == "value" && dtype.as_str() == "tuple" => {
+                Box::new(Tuple)
+            }
             [value, number, op] if value.as_str() == "value" && number.as_str() == "number" => {
                 match op.as_str() {
                     method @ ("add" | "gt") => Box::new(StaticNumber(binary_number(method)?)),
@@ -103,6 +106,25 @@ where
     Scalar::try_cast_from(state, |_| {
         TCError::bad_request("expected a scalar state request")
     })
+}
+
+struct Tuple;
+
+impl<'a, S: StateInstance + From<Scalar>> Handler<'a, S> for Tuple {
+    fn get<'txn>(self: Box<Self>) -> Option<GetHandler<'a, 'txn, S>>
+    where
+        'txn: 'a,
+    {
+        Some(Box::new(|_, key| {
+            Box::pin(async move {
+                let Some(tuple @ Value::Tuple(_)) = Value::opt_cast_from(key) else {
+                    return Err(TCError::bad_request("expected a tuple of values"));
+                };
+
+                Ok(S::from(Scalar::from(tuple)))
+            })
+        }))
+    }
 }
 
 struct Reflect<F>(F);
@@ -210,8 +232,6 @@ pub fn binary_number(method: &str) -> Option<BinaryNumber> {
         "sub" => Number::try_sub,
         "mul" => Number::try_mul,
         "div" => Number::try_true_div,
-        "eq" => |left, right| Ok((left == right).into()),
-        "ne" => |left, right| Ok((left != right).into()),
         "gt" => |left, right| Ok((left > right).into()),
         "ge" => |left, right| Ok((left >= right).into()),
         "lt" => |left, right| Ok((left < right).into()),
@@ -228,8 +248,16 @@ where
     fn route<'a>(&'a self, path: &[PathSegment]) -> Option<Box<dyn Handler<'a, S> + 'a>> {
         let [method] = path else { return None };
         let handler: Box<dyn Handler<'a, S> + 'a> = match (self, method.as_str()) {
-            (value, "eq") => Box::new(Equality(value, true)),
-            (value, "ne") => Box::new(Equality(value, false)),
+            (Self::String(left), method) => Box::new(StringOrder(
+                left,
+                match method {
+                    "gt" => str::gt,
+                    "ge" => str::ge,
+                    "lt" => str::lt,
+                    "le" => str::le,
+                    _ => return None,
+                },
+            )),
             (Self::Number(left), "and") => Box::new(NumberPost(*left, |l, r| {
                 Ok((bool::cast_from(l) && bool::cast_from(r)).into())
             })),
@@ -257,9 +285,9 @@ where
     })
 }
 
-struct Equality<'a>(&'a Value, bool);
+struct StringOrder<'a>(&'a str, fn(&str, &str) -> bool);
 
-impl<'a, S> Handler<'a, S> for Equality<'a>
+impl<'a, S> Handler<'a, S> for StringOrder<'a>
 where
     S: StateInstance + From<Value>,
     for<'r> &'r Value: TryCastFrom<&'r S>,
@@ -270,8 +298,11 @@ where
     {
         Some(Box::new(move |_, params| {
             Box::pin(async move {
-                let equal = self.0 == right_value(&params)?;
-                Ok(S::from(Value::from(equal == self.1)))
+                let Value::String(right) = right_value(&params)? else {
+                    return Err(TCError::bad_request("expected r to be a string"));
+                };
+
+                Ok(S::from(Value::from((self.1)(self.0, right))))
             })
         }))
     }

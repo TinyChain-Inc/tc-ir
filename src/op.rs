@@ -121,25 +121,7 @@ impl get_size::GetSize for OpDef {
 }
 
 impl OpDef {
-    /// Bind concrete references beneath this resource to its native `$self`.
-    /// Replicated methods use this so their local writes are not forwarded again.
-    pub fn reference_self(mut self, resource: &pathlink::Link) -> Self {
-        self.map_subjects(&mut |subject| {
-            if let Subject::Link(link) = subject {
-                if link.host() == resource.host() && link.path().starts_with(resource.path()) {
-                    *subject = Subject::Ref(
-                        crate::IdRef::new("self".parse().expect("self identifier")),
-                        PathBuf::from_slice(&link.path()[resource.path().len()..]),
-                    );
-                }
-            }
-        });
-
-        self
-    }
-
     /// Bind `$self` operations to the owning resource's public invocation boundary.
-    /// Composed methods use this so nested writes participate in replication.
     pub fn dereference_self(mut self, resource: &pathlink::Link) -> Self {
         self.map_subjects(&mut |subject| {
             if let Subject::Ref(id, suffix) = subject {
@@ -229,7 +211,16 @@ impl OpDef {
 
     /// Validate that this operation is a single-assignment lexical scope.
     pub fn validate(&self) -> TCResult<()> {
-        self.validate_in(&BTreeSet::new())
+        self.validate_with_params([])
+    }
+
+    /// Include invocation parameters in the lexical scope before validating
+    /// providers, nested operations and control binders.
+    pub fn validate_with_params<'a>(
+        &self,
+        params: impl IntoIterator<Item = &'a Id>,
+    ) -> TCResult<()> {
+        self.validate_in(&BTreeSet::new(), params)
     }
 
     pub(crate) fn requires_in(&self, bound: &BTreeSet<Id>, required: &mut BTreeSet<Id>) {
@@ -251,7 +242,11 @@ impl OpDef {
         }
     }
 
-    pub(crate) fn validate_in(&self, visible: &BTreeSet<Id>) -> TCResult<()> {
+    pub(crate) fn validate_in<'a>(
+        &self,
+        visible: &BTreeSet<Id>,
+        params: impl IntoIterator<Item = &'a Id>,
+    ) -> TCResult<()> {
         if self.form().is_empty() {
             return Err(TCError::bad_request(
                 "an OpDef must define at least one provider",
@@ -259,20 +254,23 @@ impl OpDef {
         }
 
         let mut scope = visible.clone();
-        let mut local = BTreeSet::new();
+        for id in params {
+            bind(visible, &mut scope, id, "parameter")?;
+        }
+
         match self {
             Self::Get((key, _)) | Self::Delete((key, _)) => {
-                bind(&mut scope, &mut local, key, "parameter")?;
+                bind(visible, &mut scope, key, "parameter")?;
             }
             Self::Put((key, value, _)) => {
-                bind(&mut scope, &mut local, key, "parameter")?;
-                bind(&mut scope, &mut local, value, "parameter")?;
+                bind(visible, &mut scope, key, "parameter")?;
+                bind(visible, &mut scope, value, "parameter")?;
             }
             Self::Post(_) => {}
         }
 
         for (id, _) in self.form() {
-            bind(&mut scope, &mut local, id, "provider")?;
+            bind(visible, &mut scope, id, "provider")?;
         }
 
         for (_, value) in self.form() {
@@ -304,8 +302,8 @@ impl OpDef {
 }
 
 pub(crate) fn bind(
+    visible: &BTreeSet<Id>,
     scope: &mut BTreeSet<Id>,
-    local: &mut BTreeSet<Id>,
     id: &Id,
     role: &str,
 ) -> TCResult<()> {
@@ -315,19 +313,18 @@ pub(crate) fn bind(
         )));
     }
 
-    if scope.contains(id) {
-        let collision = if local.contains(id) {
-            "duplicate"
-        } else {
+    if !scope.insert(id.clone()) {
+        let collision = if visible.contains(id) {
             "shadowed"
+        } else {
+            "duplicate"
         };
+
         return Err(TCError::bad_request(format!(
             "{collision} OpDef binding ${id}"
         )));
     }
 
-    local.insert(id.clone());
-    scope.insert(id.clone());
     Ok(())
 }
 

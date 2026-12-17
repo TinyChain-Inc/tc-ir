@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use futures::{future, stream};
 
-use crate::{IdRef, Scalar, TCRef};
 use super::*;
+use crate::{IdRef, Scalar, TCRef};
 
 fn id(name: &str) -> Id {
     name.parse().expect("Id")
@@ -52,6 +52,15 @@ fn validation_enforces_single_assignment() {
 
     let reserved = OpDef::Post(vec![(id("self"), Scalar::from(1_u64))]);
     assert!(reserved.validate().is_err());
+
+    let post = OpDef::Post(vec![(id("result"), reference("$input"))]);
+    assert!(post
+        .validate_with_params(&[id("input"), id("extra")])
+        .is_ok());
+
+    for params in [vec![id("self")], vec![id("result")], vec![id("x"), id("x")]] {
+        assert!(post.validate_with_params(&params).is_err());
+    }
 }
 
 #[test]
